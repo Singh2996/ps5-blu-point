@@ -48,6 +48,8 @@ IS_WINDOWS = sys.platform == 'win32'
 DHCP6_SOLICIT   = 1
 DHCP6_ADVERTISE = 2
 DHCP6_REQUEST   = 3
+DHCP6_RENEW     = 5
+DHCP6_REBIND    = 6
 DHCP6_REPLY     = 7
 
 OPT_CLIENTID    = 1
@@ -415,8 +417,10 @@ def wait_msg(sock, types, timeout=30, ra_interval=0):
             next_ra = time.time() + ra_interval
 
         rem = deadline - time.time()
+        if rem <= 0:
+            break
         if IS_WINDOWS:
-            sock.settimeout(min(rem, 1.0))
+            sock.settimeout(max(0.001, min(rem, 0.1)))
             try:
                 data, addr = sock.recvfrom(4096)
             except socket.timeout:
@@ -424,7 +428,7 @@ def wait_msg(sock, types, timeout=30, ra_interval=0):
             except OSError:
                 continue
         else:
-            ready, _, _ = select.select([sock], [], [], min(rem, 1.0))
+            ready, _, _ = select.select([sock], [], [], max(0.001, min(rem, 0.1)))
             if not ready:
                 continue
             try:
@@ -488,10 +492,22 @@ def craft_short_reply(txid, cid, iaid, lifetime=3):
     ia_data += struct.pack('>HH', OPT_IA_ADDR, 24)
     ia_data += b'\x20\x01\x0d\xb8' + b'\x00' * 12 + b'\x00\x00\x00\x01'
     ia_data += struct.pack('>II', max(lifetime - 1, 1), lifetime)
+    # NoAddrsAvail makes the PS5 re-Solicit instead of waiting through
+    # Renew/Rebind for the short-lived lease.
+    ia_data += dhcp6_option(OPT_STATUS, struct.pack('>H', 2))
     opts = dhcp6_option(OPT_CLIENTID, cid)
     opts += dhcp6_option(OPT_SERVERID, server_duid())
     opts += dhcp6_option(OPT_IA_NA, ia_data)
-    opts += dhcp6_option(OPT_STATUS, struct.pack('>H', 0))
+    opts += dhcp6_option(OPT_STATUS, struct.pack('>H', 2))
+    return dhcp6_msg(DHCP6_REPLY, txid, opts)
+
+def craft_nobinding_reply(txid, cid, iaid):
+    ia_data = iaid + struct.pack('>II', 0, 0)
+    ia_data += dhcp6_option(OPT_STATUS, struct.pack('>H', 3))
+    opts = dhcp6_option(OPT_CLIENTID, cid)
+    opts += dhcp6_option(OPT_SERVERID, server_duid())
+    opts += dhcp6_option(OPT_IA_NA, ia_data)
+    opts += dhcp6_option(OPT_STATUS, struct.pack('>H', 3))
     return dhcp6_msg(DHCP6_REPLY, txid, opts)
 
 def extract_ia_addr(opts):
